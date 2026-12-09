@@ -1,0 +1,19 @@
+paths:
+  yahoo_query_path: yahoo_df/all_query_df.csv
+  yahoo_answer_path: yahoo_df/all_answer_df.csv
+  yahoo_json_query_dir: data/yahoo_json_query
+  wikipedia_dump_path: wikipedia_data/jawiki-20250801-pages-articles.xml
+  wikipedia_psg_path: wikipedia_data/wiki_psg_json/
+  wikipedia_index_dir: wikipedia_data/wiki_index/
+  wikipedia_psg_cache_path: wikipedia_data/wiki_psg_cache.pkl
+  annotation_pos_neg_json : pos_neg_list/json_data/
+  first_annotation_csv_paths : data/wiki_psg_tasks/
+  final_annotation_csv_paths : data/final_annotation_data/
+  annotation_result_path : data/annotation_result.csv
+  benchmark_path : data/JaReIR-data
+
+annotation:
+  num_max_positive_passages: 10
+  num_max_negative_passages: 5
+  num_annotation_passages: 20
+

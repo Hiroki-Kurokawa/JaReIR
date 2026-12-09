@@ -1,0 +1,239 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Model evaluation for retrieval models.
+"""
+
+import os
+import json
+import orjson
+from tqdm import tqdm
+import glob
+from src.model_evaluation.models.dense_retriever import SemanticRetriever
+from src.model_evaluation.models.BM25_retriever import BM25Retriever
+from src.model_evaluation.models.query_expand import QueryExpand
+from src.model_evaluation.models.reranker import LLMBaseReranker, CEReranker
+from ranx import compare, Qrels, Run, fuse
+from multiprocessing import Pool, cpu_count 
+import torch
+import gc
+import pickle
+from dotenv import load_dotenv
+from src.preprocessing.wikipedia_process.passage_text import format_passage_text, is_searchable_length
+from src.utils.configs import load_configs
+CFG = load_configs()
+load_dotenv()
+
+compare_model_name_list = {
+    "bm25" : BM25Retriever,
+    "tohoku-nlp/bert-base-japanese-v3" : SemanticRetriever,
+    "AQ-MedAI/Diver-Retriever-0.6B" : SemanticRetriever,
+    "sbintuitions/sarashina-embedding-v2-1b" : SemanticRetriever,
+}
+
+def get_query(all_query_dir):
+    queries = {}
+    qrels = {}
+    with open(os.path.join(all_query_dir, "qrels.json"), "r", encoding="utf-8") as f:
+        qrels = json.load(f)
+    with open(os.path.join(all_query_dir, "query.json"), "r", encoding="utf-8") as f:
+        queries = json.load(f)
+    with open(os.path.join(all_query_dir, "excluded_dids.json"), "r", encoding="utf-8") as f:
+        excluded_dids = set(json.loads(f.read()))
+    with open(os.path.join(all_query_dir, "query_difficulty.json"), "r", encoding="utf-8") as f:
+        query_difficulty = json.load(f)
+    
+    for qid, diff in query_difficulty.items():
+        if diff == "exclude_query":
+            if qid in queries:
+                del queries[qid]
+            if qid in qrels:
+                del qrels[qid]
+    for qid, values in qrels.items():
+        qrels[qid] = {str(psg_id): score for psg_id, score in values.items()}
+   
+    print(f"Loaded {len(queries)} queries and {len(qrels)} qrels from {all_query_dir}")
+    return queries, qrels, excluded_dids, query_difficulty
+
+def load_worker(jsonl_path):
+    passages = {}
+    with open(jsonl_path, "r", encoding="utf-8") as f:
+        for line in tqdm(f):
+            data = orjson.loads(line)
+            psg_id = data["id"]
+            psg = data["title"] + "\n" + data["text"].strip()
+            passages[psg_id] = psg
+    return passages
+
+def retreive(all_passages, queries):
+    all_results = {}
+    for model_name, model_class in compare_model_name_list.items():
+        print(f"Creating model: {model_name}")
+
+        if model_class == SemanticRetriever:
+            model_instance = model_class(
+                model_path_or_name=model_name,
+                corpus=all_passages,
+                index_dir= os.path.join(CFG["model_config"]["paths"]["INDEX_BASE_DIR"], f"faiss_index_{model_name.replace('/', '_')}"),
+                force=False
+            )
+        else:  # BM25Retriever
+            model_instance = model_class(
+                corpus=all_passages,
+                index_dir= os.path.join(CFG["model_config"]["paths"]["INDEX_BASE_DIR"], "bm25_index/"),
+                force=False
+            )
+        print(f"Evaluating model: {model_name}")
+        ranking_results = model_instance.retrieve(queries, top_k=10000)
+        all_results[model_name] = ranking_results
+
+        del model_instance
+        torch.cuda.empty_cache()
+        gc.collect()
+
+    return all_results
+
+def worker_for_load_jsonl(jsonl_path):
+    passages = {}
+    with open(jsonl_path, "r") as f:
+        for line in tqdm(f):
+            data = json.loads(line)
+            text = format_passage_text(data)
+            if is_searchable_length(len(text)):
+                passages[str(data["id"])] = text
+
+    return passages
+
+def load_passages(data_dir):
+    jsonl_paths = glob.glob(os.path.join(data_dir, "*.jsonl"))
+    passages = {}
+    with Pool(min(cpu_count(), len(jsonl_paths))) as pool:
+        for passage_dict  in tqdm(pool.imap_unordered(worker_for_load_jsonl, jsonl_paths)):
+            passages.update(passage_dict)
+    print(f"Loaded {len(passages)} passages from {data_dir}")
+    return passages
+
+def main():
+    
+    queries, qrels, excluded_dids, query_difficulty = get_query(CFG["data_config"]["paths"]["benchmark_path"])
+    all_passages = load_passages(CFG["data_config"]["paths"]["wikipedia_psg_path"])
+    os.makedirs(os.path.dirname(CFG["data_config"]["paths"]["wikipedia_psg_cache_path"]), exist_ok=True)
+    with open(CFG["data_config"]["paths"]["wikipedia_psg_cache_path"], "wb") as f:
+        pickle.dump(all_passages, f)
+    with open(CFG["data_config"]["paths"]["wikipedia_psg_cache_path"], "rb") as f:
+        all_passages = pickle.load(f)
+    print("all passages loaded.", len(all_passages))
+
+    # Remove excluded passages
+    for did in excluded_dids:
+        if did in all_passages:
+            del all_passages[did]
+
+    print(f"Loaded {len(all_passages)}")
+    query_expander = QueryExpand(
+        model_path_or_name="Qwen/Qwen3-30B-A3B-Thinking-2507",
+        corpus=all_passages,
+        index_dir = os.path.join(CFG["model_config"]["paths"]["INDEX_BASE_DIR"], "bm25_index")
+    )
+    expanded_queries = {}
+    for qid, query in tqdm(queries.items()):
+        expanded_query = query_expander.expand(query, round_nums=5)
+        expanded_queries[qid] = expanded_query
+
+    torch.cuda.empty_cache()
+    gc.collect()
+    del query_expander
+    os.makedirs(CFG["retrieval_config"]["paths"]["query_expand_cache_dir"], exist_ok=True)
+    with open(os.path.join(CFG["retrieval_config"]["paths"]["query_expand_cache_dir"], "expanded_queries.pkl"), "wb") as file:
+        pickle.dump(expanded_queries, file)
+    with open(os.path.join(CFG["retrieval_config"]["paths"]["query_expand_cache_dir"], "expanded_queries.pkl"), "rb") as file:
+        expanded_queries = pickle.load(file)
+
+    all_results = retreive(all_passages, queries)
+    expanded_results = retreive(all_passages, expanded_queries)
+    expanded_results = {k + "_QE": v for k, v in expanded_results.items()}
+    all_results.update(expanded_results)
+    reranker_method_and_model_name = [
+        {"model_path_or_name": "google/gemma-3-12b-it", "method": "prp_sliding_k"},
+        {"model_path_or_name": "hotchpotch/japanese-reranker-base-v2", "method": "neural"},
+    ]
+    tmp_results = {}
+    for model_name, results in all_results.items():
+        if "bm25" in model_name:
+            continue
+        if "QE" not in model_name: # Rerank only for QE models
+            continue
+        for item in reranker_method_and_model_name:
+            if item["method"] == "neural":
+                reranker_instance = CEReranker(model_path_or_name=item["model_path_or_name"], corpus=all_passages, query_dict=queries)
+            else:
+                reranker_instance = LLMBaseReranker(model_path_or_name=item["model_path_or_name"], corpus=all_passages, query_dict=queries)
+            reranked_result = reranker_instance.reranking(results, top_k=20)
+            reranker_name = item["method"]
+            tmp_results[f"{model_name}_Reranker_{reranker_name}"] = reranked_result
+            del reranker_instance
+            torch.cuda.empty_cache()
+            gc.collect()
+        
+    all_results.update(tmp_results)
+    os.makedirs(CFG["retrieval_config"]["paths"]["retrieval_results_save_path"], exist_ok=True)
+    with open(os.path.join(CFG["retrieval_config"]["paths"]["retrieval_results_save_path"], "all_retrieval_results.pkl"), "wb") as f:
+        pickle.dump(all_results, f)
+    with open(os.path.join(CFG["retrieval_config"]["paths"]["retrieval_results_save_path"], "all_retrieval_results.pkl"), "rb") as f:
+        all_results = pickle.load(f)
+
+    query_type_results = {}
+    for query_type in ["all", "easy_query", "hard_query"]:
+        if query_type == "all":
+            filtered_queries = queries
+            #filtered_expanded_queries = expanded_queries
+            filtered_qrels = qrels
+        else:
+            filtered_queries = {qid: queries[qid] for qid in queries if query_difficulty[qid] == query_type}
+            #filtered_expanded_queries = {qid: expanded_queries[qid] for qid in expanded_queries if query_difficulty[qid] == query_type}
+            filtered_qrels = {qid: qrels[qid] for qid in qrels if query_difficulty[qid] == query_type}
+        assert len(filtered_queries) == len(filtered_qrels), f"Mismatch in queries and qrels for {query_type}, ({len(filtered_queries)} vs {len(filtered_qrels)})"
+        print(f"Evaluating for query type: {query_type} with {len(filtered_queries)} queries.")
+        partial_results = {}
+        #partial_query_expanded_results = {}
+        runs = []
+        bm25_run = None
+        expanded_bm25_run = None
+        for model_name, ranking_results in all_results.items():
+            partial_result = {}
+            for qid, rankings in ranking_results.items():
+                if qid not in filtered_queries:
+                    continue
+                partial_result[qid] = rankings
+            partial_results[model_name] = partial_result
+            runs.append(Run(partial_result, name=model_name))
+            if model_name == "bm25":
+                bm25_run = Run(partial_result, name=model_name)
+            if "bm25" in model_name and model_name.endswith("_QE"):
+                expanded_bm25_run = Run(partial_results[model_name], name=model_name)
+            
+        ## rrf fusion
+        for model_name, partial_result in partial_results.items():
+            if model_name == "bm25" or ("bm25" in model_name and model_name.endswith("_QE")) or ("Reranker" in model_name):
+                continue
+            if "_QE" in model_name:
+                fused_run = fuse([expanded_bm25_run, Run(partial_result, name=model_name)],  method="rrf", params = {"k":60, "name":f"RRF_{model_name}"})
+            else:
+                fused_run = fuse([bm25_run, Run(partial_result, name=model_name)],  method="rrf", params = {"k":60, "name":f"RRF_{model_name}"})
+            runs.append(fused_run)
+        print("N queries:", len(filtered_queries))
+        print("N qrels:", len(filtered_qrels))
+        print("N bm25 run:", len(partial_results["bm25"]))
+        print("missing qids:", len(set(filtered_qrels) - set(partial_results["bm25"])))
+        qrels_ranx = Qrels(filtered_qrels)
+        results = compare(qrels_ranx, runs, metrics=["ndcg@10", "mrr@10", "hits@10", "hit_rate@10", "recall@1000"])
+        print(f"Results for query type: {query_type}")
+        print(results.to_dataframe())
+        query_type_results[query_type] = results
+    for query_type, results in query_type_results.items():
+        results.to_dataframe().to_csv(os.path.join(CFG["retrieval_config"]["paths"]["eval_results_save_path"], f"retrieval_results_{query_type}.csv"))
+
+
+if __name__ == "__main__":
+    main()

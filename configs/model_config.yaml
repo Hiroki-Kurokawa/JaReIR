@@ -1,0 +1,3 @@
+paths:
+  model_cache_dir: .cache
+  INDEX_BASE_DIR: index_data
