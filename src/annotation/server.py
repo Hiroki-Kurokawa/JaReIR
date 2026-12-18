@@ -125,7 +125,7 @@ def worker(task_set_id):
     
     # Construct CSV path from <task_set_id> in URL
     csv_name = f"{task_set_id}.csv"
-    csv_path = os.path.join(CFG["data_config"]["paths"]["first_annotation_csv_paths"], csv_name)
+    csv_path = os.path.join(CFG["data_config"]["paths"]["final_annotation_csv_paths"], csv_name)
 
     defaults = {
         'tasks_per_page': 3,

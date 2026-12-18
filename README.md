@@ -1,43 +1,49 @@
 # Analysis of Reasoning-Intensive Retrieval in Japanese
 
 ## Overview
-This repository provides code, some data for constructing a reasoning-intensive retrieval benchmark in Japanese.
+This repository contains the code for constructing and evaluating JaReIR, a Japanese benchmark for reasoning-intensive retrieval.
 
 ## Contents
-- `Dockerfile` `pyproject.toml` : For setting up the development environment using Docker and uv.
-- `configs` : Configuration files for data path. You can set the paths for Yahoo! Chiebukuro data, Wikipedia dump data, cache directory, results save directory, and so on.
-- `data` : Contains the JaReIR dataset. Due to Yahoo! Chiebukuro data usage restrictions, 
-the Yahoo! Chiebukuro data is not included in this repository. Please refer to the original source to obtain it. And also, Wikipedia passages are not included due to their large size.
-  - `JaReIR-data` : JaReIR dataset version 1.
-    - `excluded_dids.json` : List of document IDs excluded from the dataset.
-    - `qrels.json` : Relevance judgments for the dataset.
-    - `query_difficulty.json` : Difficulty levels of the queries.
-        - The difference in query count versus target annotation count is due to exact match filtering.
-        - Difficulty levels are categorized as "easy", "medium", and "hard". 
-    - Also, `queries.json` does not exist here due to Yahoo! Chiebukuro data usage restrictions.
-- `report` : Contains the report and analysis of the benchmark results.
+- `Dockerfile`, `pyproject.toml`, and `uv.lock`: Files for setting up the development environment using Docker and uv.
+- `configs`: YAML configuration files for data paths, annotation settings, model caches, and evaluation outputs.
+- `data`: Contains the publicly available portion of the JaReIR dataset.
+  - `JaReIR-data`: JaReIR dataset version 1.
+    - `excluded_dids.json`: IDs of Wikipedia passages excluded from passage-level retrieval.
 - `src` : Source code for data processing, annotation and model evaluation.
-  - `annoation` : Code for annotating the dataset.
+  - `annotation` : Code for annotating the dataset.
   - `bright_translation` : Code for translating the BRIGHT dataset into Japanese using LLMs.
   - `model_evaluation` : Code for evaluating IR models on the JaReIR benchmark.
   - `preprocessing` : Code for preprocessing the Yahoo! Chiebukuro data and Wikipedia passages.
-    - `annotation_process` : Code for processing annotated data.
+    - `annotation_process` : Code for preparing annotation tasks.
     - `wikipedia_process` : Code for processing Wikipedia passages.
     - `yahoo_process` : Code for processing Yahoo! Chiebukuro data.
-- `utils` : For loading configs from yaml files.
-## Process for Annotation Data Creation
-0. Get Yahoo! Chiebukuro data and Wikipedia dump data from their original sources.
+  - `utils` : Code for loading YAML configuration files.
+### Data Availability
+In light of the terms of use for the Yahoo! Chiebukuro dataset,
+we omit the following files because they contain the original
+question text or question IDs.
+
+- `data/JaReIR-data/query.json`: JaReIR queries.
+- `data/JaReIR-data/qrels.json`: Binary relevance judgments for query-passage pairs.
+- `data/JaReIR-data/query_difficulty.json`: Query difficulty labels and exclusion flags.
+
+The Wikipedia passage corpus is also omitted due to its large size.
+## Preparing Annotation Data
+0. Prepare the source data and development environment.
   - 0.1 Yahoo! Chiebukuro data: https://www.nii.ac.jp/dsc/idr/yahoo/yahoo-user.html
-    - ⚠️ Warning: Yahoo! Chiebukuro data was terminated in 2025/12. Please check the usage policy before using it.
+    - ⚠️ Warning:
+      - The National Institute of Informatics (NII) stopped granting
+        new access to the Yahoo! Chiebukuro dataset in December 2025.
+      - The following steps assume that you already have access to the dataset.
   - 0.2 Wikipedia dump data: https://dumps.wikimedia.org/jawiki/
-    - We use the dump data as of 2025/08/01.
-  - 0.3 Set the URL for annotation server.
-    - You need to set the URL for the annotation server in `src/annotation/lancers/lancers.html` and `.env` file.
-    - `.env` file example:
+    - We used the Japanese Wikipedia dump dated August 1, 2025.
+  - 0.3 Set the URL for the annotation server.
+    - In `src/annotation/lancers/lancers.html`, replace `YOUR_SERVER_URL` with `https://your_annotation_server_url/worker`.
+    - Create a `.env` file in the repository root with the following content:
       ```
       ANNOTATION_BASE_URL=https://your_annotation_server_url
       ```
-  - 0.4 Create a virtual environment using Docker and Poetry.
+  - 0.4 Set up the development environment using Docker and uv.
     - Build the Docker image:
       ```bash
       docker build -t jareir_env .
@@ -46,11 +52,9 @@ the Yahoo! Chiebukuro data is not included in this repository. Please refer to t
       ```bash
       docker run -it -v YOUR_LOCAL_PATH:/app --ipc=host --gpus=all jareir_env /bin/bash
       ```
-    - Inside the Docker container, install dependencies using uv:
-      ```bash
-      uv sync
-      ```
-    - Then, you can run the code using uv run command.
+    - In the container, run `cd /app` and choose one of the following commands.
+      - For annotation only, run `uv sync --locked`.
+      - For BRIGHT translation or model evaluation on Linux with an NVIDIA GPU, run `uv sync --locked --extra gpu`.
 
 1. Preprocess Yahoo! Chiebukuro data using the code in `src/preprocessing/yahoo_process`.
   - Preprocessing steps include extracting question-answer pairs, filtering based on URL patterns, and removing image-based questions.
@@ -65,49 +69,46 @@ the Yahoo! Chiebukuro data is not included in this repository. Please refer to t
 5. Remove inappropriate questions using the code in `src/preprocessing/annotation_process/remove_query.py`.
 
 ## Annotation Process
-The annotation process involves several steps to ensure the quality and relevance of the dataset. The code for annotation is located in the `src/annotation` directory. 
+Run the annotation server and analysis scripts from the repository root (the directory containing `pyproject.toml`).
 - `server.py` : Code for setting up the annotation server.
   - The server allows annotators to log in, view tasks, and submit their annotations.
   - Run the server using the command:
     ```bash
-    uv run gunicorn -w 9 --threads 2 -b 0.0.0.0:5001 src.annotation.server:app
+    uv run --env-file .env gunicorn -w 9 --threads 2 -b 0.0.0.0:5001 src.annotation.server:app
     ```
 - `templates/` : HTML templates for the annotation interface, including guidelines and examples.
 - `lancers/` : Contains files related to the Lancers annotation platform.
-- `analyze/` : Code for analyzing the annotation results.
-  - If you get the annotation result in `output/` directory, you can analyze it using the code in `src/annotation/analyze`.
-    - `parse_result.py` : Parse the annotation results from JSON files to a structured format.
-    - `analyze_result.py` : Analyze the parsed results to compute inter-annotator agreement and other statistics.
-    - `create_qrel.py` : Create qrel files from the annotation results for evaluation purposes.
+- `analyze/` contains scripts for processing annotation results.
+  - `parse_result.py` converts JSON submissions to `data/annotation_result.csv`.
+  - `analyze_result.py` computes inter-annotator agreement and other statistics.
+  - `create_qrel.py` generates the JaReIR benchmark files.
 - The annotation process can be executed using the following steps:
   1. Start the annotation server (use `server.py`).
   2. Set up tasks on the Lancers platform using the provided HTML templates (See `lancers/SETTINGS.md`).
   3. Annotators complete the tasks on the Lancers platform.
-  3. Collect the annotation results from the `output/` directory.
+  4. The annotation server saves submissions in `src/annotation/data/outputs/`. The parser reads the JSON files from the same directory.
     - Our annotation outputs are not included in this repository due to privacy concerns.
-  4. Analyze the results using the provided analysis code.
+  5. Analyze the results using the provided analysis code.
 
 ## BRIGHT Dataset Translation
-- The code for translating the BRIGHT dataset into Japanese using LLMs is located in the `src/bright_translation` directory.
-- The main translation script is `translation.py`, which uses LLMs to translate the BRIGHT dataset into Japanese.
-  - If you run:
-    ```bash
-    uv run -m src.bright_translation.translation
-    ```
-  - it will translate the BRIGHT dataset and save the translated version in the specified directory.
-  - BRIGHT translation data is available at https://figshare.com/s/dbf439fde13fe8e6ee7a
-  
+The Japanese translation of BRIGHT is available on
+[Figshare](https://figshare.com/s/dbf439fde13fe8e6ee7a).
+
+To generate the translated dataset locally, run the following command.
+
+```bash
+uv run --extra gpu -m src.bright_translation.translation
+```
 
 ## Model Evaluation
-- The model evaluation code is located in the `src/model_evaluation` directory.
-- The main evaluation script is `retrieval.py`, which evaluates various IR models on the JaReIR benchmark.
-  - If you run:
-    ```bash
-    uv run -m src.model_evaluation.retrieval
-    ```
-  - it will evaluate different models and save the results in the specified directory. 
-- BRIGHT translation script is `retrieval_bright.py`, and document-level script is `full_retrieval.py`. If you want to evaluate on the BRIGHT dataset or do document-level retrieval, you can run these scripts instead.
-- `models/` : Contains implementations of different IR models, including BM25, Semantic Retriever. Also code includes code for query expansion using LLMs and reranking.
+The `src/model_evaluation/` directory contains the following scripts.
+
+- `retrieval.py`: Passage-level retrieval evaluation on JaReIR.
+- `full_retrieval.py`: Article-level retrieval evaluation on JaReIR.
+- `retrieval_bright.py`: Retrieval evaluation on the Japanese translation of BRIGHT.
+
+The `models/` directory contains implementations of BM25,
+dense retrieval, query expansion, and reranking.
 
 ## Citation
 

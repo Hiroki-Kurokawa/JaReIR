@@ -23,3 +23,8 @@ dependencies = [
     "unidic-lite>=1.0.8",
     "urlextract>=1.9.0",
 ]
+
+[project.optional-dependencies]
+gpu = [
+    "vllm==0.16.0 ; python_full_version < '3.14' and sys_platform == 'linux'",
+]

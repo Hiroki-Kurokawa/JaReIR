@@ -509,8 +509,14 @@ $RECYCLE.BIN/
 # .nfs files are created when an open file is removed but is still being accessed
 .nfs*
 
-# Yahoo! Chiebukuro Question. Annotation data is removed due to including.
-data/wiki_psg_tasks/ 
+# Yahoo! Chiebukuro data and files containing question IDs
+data/wiki_psg_tasks/
 data/final_annotation_data/
 data/JaReIR-data/query.json
+data/JaReIR-data/qrels.json
+data/JaReIR-data/query_difficulty.json
 data/yahoo_json_query/
+data/remove_qids.txt
+data/already_done.txt
+data/annotation_result.csv
+src/annotation/data/outputs/

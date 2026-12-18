@@ -132,7 +132,7 @@ def main():
 
     print(f"Loaded {len(all_passages)}")
     query_expander = QueryExpand(
-        model_path_or_name="Qwen/Qwen3-30B-A3B-Thinking-2507",
+        model_path_or_name="Qwen/Qwen3-30B-A3B-Instruct-2507",
         corpus=all_passages,
         index_dir = os.path.join(CFG["model_config"]["paths"]["INDEX_BASE_DIR"], "bm25_index")
     )

@@ -11,7 +11,7 @@ import glob
 from src.utils.configs import load_configs
 CFG = load_configs()
 
-result_paths = glob.glob("data/outputs/*.json")
+result_paths = glob.glob("src/annotation/data/outputs/*.json")
 reject_worker_names = ["temp", ]
 result_dict = {"worker_id" : [], "qid" : [], "did": [], "label": [], "reason": [], "time" : []}
 times = {"qid" : [], "length" : [], "time" : []}
